@@ -1,0 +1,5 @@
+Removed mentions hits:
+- src/components/MathTrainer.tsx: 'Algorithme inspiré de FSRS' x1
+
+Updated inputs:
+- src/components/MathTrainer.tsx: 1 input(s)
