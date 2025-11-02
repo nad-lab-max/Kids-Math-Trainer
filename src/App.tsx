@@ -15,14 +15,10 @@ export default function App() {
     }
   }, []);
 
-  // Flush best-effort si l'utilisateur ferme/masque la page (mobile/Safari)
+  // Sauvegarde best-effort à la fermeture (mobile/Safari inclus)
   useEffect(() => {
-    const onBeforeUnload = () => {
-      flushPendingSaves();
-    };
-    const onPageHide = () => {
-      flushPendingSaves();
-    };
+    const onBeforeUnload = () => flushPendingSaves();
+    const onPageHide = () => flushPendingSaves();
 
     window.addEventListener('beforeunload', onBeforeUnload);
     window.addEventListener('pagehide', onPageHide);
@@ -32,55 +28,69 @@ export default function App() {
     };
   }, []);
 
-  function startSession() {
-    const clean = sanitizePlayerName(inputName);
-    if (!clean) return;
-    setPlayerName(clean);
-    localStorage.setItem(CURRENT_PLAYER_KEY, clean);
-  }
-
+  // ---- Écran d’accueil ----
   if (!playerName) {
+    const safeStart = () => {
+      const name = sanitizePlayerName(inputName.trim());
+      if (!name) return;
+      setPlayerName(name);
+      localStorage.setItem(CURRENT_PLAYER_KEY, name);
+    };
+
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-slate-50 to-slate-100 text-slate-900 p-6">
-        <div className="w-full max-w-sm bg-white rounded-2xl shadow p-6 space-y-4 text-center">
-          <h1 className="text-xl font-bold">Choisis ton pseudo</h1>
-          <p className="text-sm text-slate-600">
-            Entre un prénom ou un pseudo. Il servira à sauvegarder ta
-            progression sur cet appareil et dans le cloud. Pas de mot de passe.
-          </p>
+      <div className="kmt-wrapper">
+        <header className="kmt-header">
+          <div className="kmt-h-left"></div>
+          <div className="kmt-h-center">Kids Math Trainer</div>
+          <div className="kmt-h-right"></div>
+        </header>
 
-          <input
-            className="w-full px-3 py-2 text-lg text-center rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-slate-400"
-            placeholder="ex: leo, emma..."
-            value={inputName}
-            onChange={(e) => setInputName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                startSession();
-              }
-            }}
-          />
+        <main className="kmt-main">
+          <section className="kmt-card text-center">
+            <h1 className="text-2xl font-semibold text-slate-800">
+              Bienvenue 👋
+            </h1>
+            <p className="text-slate-600 mt-2">
+              Entre ton prénom pour commencer
+            </p>
 
-          <button
-            onClick={startSession}
-            disabled={!sanitizePlayerName(inputName)}
-            className="w-full px-4 py-2 rounded-xl bg-slate-900 text-white font-semibold shadow disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-700"
-          >
-            Commencer
-          </button>
-        </div>
+            <div className="mt-3">
+              <input
+                value={inputName}
+                onChange={(e) => setInputName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') safeStart();
+                }}
+                className="kmt-input-lg"
+                type="text"
+                placeholder="Prénom"
+                autoCapitalize="words"
+                autoComplete="given-name"
+              />
+            </div>
+
+            <div className="mt-4">
+              <button
+                disabled={!inputName.trim()}
+                onClick={safeStart}
+                className="kmt-btn kmt-btn-primary disabled:opacity-50"
+              >
+                Commencer
+              </button>
+            </div>
+          </section>
+        </main>
       </div>
     );
   }
 
-  // ICI: on ne rend plus le bouton, on le laisse à MathTrainer
+  // ---- Après login : on lance le module principal ----
   return (
     <MathTrainer
       playerName={playerName}
       onLogout={async () => {
-        // push l'état en attente au cloud avant de quitter
         await flushPendingSaves();
-        localStorage.removeItem('fsrs-current-player');
+        localStorage.removeItem(CURRENT_PLAYER_KEY);
         window.location.reload();
       }}
     />

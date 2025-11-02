@@ -10,27 +10,22 @@ import {
 import { fsrs } from '../fsrs-lite';
 import { loadProfile, saveProfile } from '../services/storage';
 
-const FEEDBACK_MS_CORRECT = 1000; // 'Bravo' ~1s
-const FEEDBACK_MS_INCORRECT = 2000; // mauvaise réponse ~2s (mets 3000 si tu veux ~3s)
+const FEEDBACK_MS_CORRECT = 1000; // Bravo ~1s
+const FEEDBACK_MS_INCORRECT = 2000; // Mauvaise réponse ~2s
 
-// --------- petites utilitaires ---------
-
+// --------- utilitaires ---------
 function clamp(v: number, lo: number, hi: number) {
   return Math.max(lo, Math.min(hi, v));
 }
-
 function nowMs() {
   return Date.now();
 }
-
 function daysToMs(days: number) {
   return days * 24 * 60 * 60 * 1000;
 }
-
 function msToSeconds(ms: number) {
   return Math.round(ms / 1000);
 }
-
 function formatMMSS(totalSeconds: number) {
   const m = Math.floor(totalSeconds / 60)
     .toString()
@@ -41,7 +36,7 @@ function formatMMSS(totalSeconds: number) {
   return `${m}:${s}`;
 }
 
-// reset stats du jour
+// stats du jour vides
 function makeEmptyStats(): SessionStats {
   return {
     sessionStartedAt: null,
@@ -50,7 +45,6 @@ function makeEmptyStats(): SessionStats {
     correctToday: 0,
   };
 }
-
 function sameDay(a: number, b: number) {
   const da = new Date(a);
   const db = new Date(b);
@@ -61,8 +55,7 @@ function sameDay(a: number, b: number) {
   );
 }
 
-// auto-rating basé sur justesse + vitesse
-// 0 = Encore (faux), 1 = Difficile, 2 = Moyen, 3 = Facile
+// notation automatique
 function autoRate(correct: boolean, responseTimeSec: number): 0 | 1 | 2 | 3 {
   if (!correct) return 0;
   if (responseTimeSec <= 3) return 3;
@@ -71,7 +64,7 @@ function autoRate(correct: boolean, responseTimeSec: number): 0 | 1 | 2 | 3 {
   return 1;
 }
 
-// pas de 0 (on commence à 1)
+// génération du deck
 function makeDeck(max: number, add: boolean, sub: boolean): Card[] {
   const out: Card[] = [];
   const pushCard = (a: number, b: number, op: '+' | '-') => {
@@ -92,66 +85,43 @@ function makeDeck(max: number, add: boolean, sub: boolean): Card[] {
       correctCount: 0,
     });
   };
-
   for (let a = 1; a <= max; a++) {
     for (let b = 1; b <= max; b++) {
-      if (add) {
-        pushCard(a, b, '+');
-      }
-      if (sub && a >= b) {
-        pushCard(a, b, '-');
-      }
+      if (add) pushCard(a, b, '+');
+      if (sub && a >= b) pushCard(a, b, '-');
     }
   }
   return out;
 }
 
-// notion de difficulté pour décider du niveau : a+b
 function difficultyScore(card: Card) {
   return card.a + card.b;
 }
-
-// carte maîtrisée ?
 function isMastered(card: Card) {
   if (card.seenCount < 3) return false;
   if (card.correctCount === 0) return false;
   return card.correctCount / card.seenCount >= 0.8;
 }
-
-// débloquer le niveau suivant ?
 function shouldUnlockNextLevel(levelIdx: number, cards: Card[]) {
   const threshold = LEVEL_THRESHOLDS[levelIdx];
   const inLevel = cards.filter((c) => difficultyScore(c) <= threshold);
   if (inLevel.length === 0) return false;
-
   const mastered = inLevel.filter(isMastered);
-  const ratio = mastered.length / inLevel.length;
-  return ratio >= 0.8;
+  return mastered.length / inLevel.length >= 0.8;
 }
-
-// piocher au hasard
 function pickRandom<T>(arr: T[]): T | null {
   if (arr.length === 0) return null;
-  const idx = Math.floor(Math.random() * arr.length);
-  return arr[idx];
+  return arr[Math.floor(Math.random() * arr.length)];
 }
-
-// choisir la prochaine carte SRS
 function pickNextCard(cards: Card[], unlockedLevel: number): Card | null {
   const now = nowMs();
   const levelThreshold = LEVEL_THRESHOLDS[unlockedLevel];
-
-  // on ne prend que les cartes du niveau actuel
   const activeCards = cards.filter((c) => difficultyScore(c) <= levelThreshold);
   if (activeCards.length === 0) return null;
 
-  // 1. cartes "due" (à réviser maintenant)
   const dueCards = activeCards.filter((c) => c.dueAt <= now);
-  if (dueCards.length > 0) {
-    return pickRandom(dueCards); // mélange aléatoire
-  }
+  if (dueCards.length > 0) return pickRandom(dueCards);
 
-  // 2. sinon, carte la plus fragile (plus faible R)
   let best: Card | null = null;
   let worstR = Infinity;
   for (const c of activeCards) {
@@ -165,7 +135,6 @@ function pickNextCard(cards: Card[], unlockedLevel: number): Card | null {
   return best ?? activeCards[0] ?? null;
 }
 
-// pour la barre de progression du niveau actuel
 function masteryRatio(cards: Card[], levelIdx: number) {
   const threshold = LEVEL_THRESHOLDS[levelIdx];
   const inLevel = cards.filter((c) => difficultyScore(c) <= threshold);
@@ -173,8 +142,6 @@ function masteryRatio(cards: Card[], levelIdx: number) {
   const mastered = inLevel.filter(isMastered);
   return mastered.length / inLevel.length;
 }
-
-// label d'affichage pour le niveau
 function levelLabelFromUnlockedLevel(idx: number) {
   if (idx === 0) return 'Niveau 1 : sommes ≤ 5';
   if (idx === 1) return 'Niveau 2 : sommes ≤ 10';
@@ -182,38 +149,26 @@ function levelLabelFromUnlockedLevel(idx: number) {
   return 'Niveau 4 : toutes les opérations';
 }
 
-// --------- LE HOOK PRINCIPAL ---------
-
+// --------- HOOK PRINCIPAL ---------
 export function useSRS(playerName: string) {
   const [config, setConfig] = useState<ConfigState>(DEFAULT_CONFIG);
   const [cards, setCards] = useState<Card[]>([]);
   const [stats, setStats] = useState<SessionStats>(makeEmptyStats());
-
-  // IMPORTANT : nouveau flag
-  // tant que isReady = false, on NE sauvegarde PAS encore le profil
   const [isReady, setIsReady] = useState(false);
-
-  // carte affichée en ce moment
   const [current, setCurrent] = useState<Card | null>(null);
-
-  // réponse entrée par l'enfant
   const [userAnswer, setUserAnswer] = useState('');
 
-  // === SAVE BOOST FLAGS ===
-  const requestImmediateSaveRef = useRef(false); // demande un save cloud immédiat
-  const sessionEndSavedRef = useRef(false); // évite double save en fin de session
-
-  // chrono réponse
+  const requestImmediateSaveRef = useRef(false);
+  const sessionEndSavedRef = useRef(false);
   const answerStartRef = useRef<number | null>(null);
 
-  // feedback visuel
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
   const [feedbackColor, setFeedbackColor] = useState<string | null>(null);
   const [feedbackCorrectAnswer, setFeedbackCorrectAnswer] = useState<
     number | null
   >(null);
 
-  // CHARGEMENT INITIAL (local ou cloud)
+  // CHARGEMENT INITIAL
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -221,7 +176,6 @@ export function useSRS(playerName: string) {
       if (cancelled) return;
 
       if (loaded) {
-        // reset stats du jour si on a changé de jour
         let loadedStats = loaded.stats ?? makeEmptyStats();
         if (
           loadedStats.sessionStartedAt &&
@@ -229,7 +183,6 @@ export function useSRS(playerName: string) {
         ) {
           loadedStats = makeEmptyStats();
         }
-
         setConfig(loaded.config ?? DEFAULT_CONFIG);
         setCards(
           (loaded.cards ?? []).map((c) => ({
@@ -240,7 +193,6 @@ export function useSRS(playerName: string) {
         );
         setStats(loadedStats);
       } else {
-        // première fois : on fabrique le deck
         const fresh = makeDeck(
           DEFAULT_CONFIG.numberRange,
           DEFAULT_CONFIG.includeAddition,
@@ -251,7 +203,6 @@ export function useSRS(playerName: string) {
         setStats(makeEmptyStats());
       }
 
-      // à partir de maintenant, l'état est valide -> on peut sauvegarder automatiquement
       setIsReady(true);
     })();
 
@@ -260,35 +211,30 @@ export function useSRS(playerName: string) {
     };
   }, [playerName]);
 
-  // SAUVEGARDE AUTO (localStorage + Firestore)
-  // On NE SAUVEGARDE que si isReady === true
+  // SAUVEGARDE AUTO
   useEffect(() => {
     if (!isReady) return;
     const st: SaveState = { config, cards, stats };
-    const immediate = requestImmediateSaveRef.current; // consomme le jeton si présent
+    const immediate = requestImmediateSaveRef.current;
     requestImmediateSaveRef.current = false;
     saveProfile(playerName, st, { immediate });
   }, [isReady, config, cards, stats, playerName]);
 
-  // TIMER quotidien (minutes/jour)
+  // TIMER (1s)
   useEffect(() => {
     const tick = setInterval(() => {
-      // Pause du minuteur quand un feedback est affiché
       if (feedbackMsg) return;
       setStats((s) => {
         if (s.sessionStartedAt == null) return s;
         const dailyTarget = config.minutesPerDay * 60;
         if (s.sessionSecondsToday >= dailyTarget) return s;
-        return {
-          ...s,
-          sessionSecondsToday: s.sessionSecondsToday + 1,
-        };
+        return { ...s, sessionSecondsToday: s.sessionSecondsToday + 1 };
       });
     }, 1000);
     return () => clearInterval(tick);
   }, [config.minutesPerDay, feedbackMsg]);
 
-  // démarrage auto de la session si on a encore du temps aujourd'hui
+  // Démarrage auto
   const secondsRemaining = Math.max(
     0,
     config.minutesPerDay * 60 - stats.sessionSecondsToday
@@ -299,7 +245,7 @@ export function useSRS(playerName: string) {
     }
   }, [secondsRemaining, stats.sessionStartedAt]);
 
-  // Fin de session du jour -> forcer un save cloud immédiat (une seule fois)
+  // Fin de session -> save cloud immédiat
   useEffect(() => {
     if (secondsRemaining === 0 && !sessionEndSavedRef.current) {
       sessionEndSavedRef.current = true;
@@ -310,12 +256,12 @@ export function useSRS(playerName: string) {
     }
   }, [secondsRemaining]);
 
-  // calcul de la prochaine carte
-  const nextCard = useMemo(() => {
-    return pickNextCard(cards, config.unlockedLevel);
-  }, [cards, config.unlockedLevel]);
+  // Prochaine carte
+  const nextCard = useMemo(
+    () => pickNextCard(cards, config.unlockedLevel),
+    [cards, config.unlockedLevel]
+  );
 
-  // quand on n'a pas de carte affichée ET pas en train d'afficher le feedback
   useEffect(() => {
     if (!current && nextCard && !feedbackMsg) {
       setCurrent(nextCard);
@@ -327,13 +273,11 @@ export function useSRS(playerName: string) {
   // Soumission de la réponse
   function onSubmit() {
     if (!current) return;
-
     const elapsedMs = nowMs() - (answerStartRef.current ?? nowMs());
     const elapsedSec = Math.max(0, msToSeconds(elapsedMs));
 
     const numeric = Number(userAnswer.trim());
     const correct = numeric === current.answer;
-
     const rating = autoRate(correct, elapsedSec);
     const updated = fsrs.update(
       current,
@@ -342,7 +286,6 @@ export function useSRS(playerName: string) {
       config.desiredRetention
     );
 
-    // maj carte
     const newCards = cards.map((c) =>
       c.id === current.id
         ? {
@@ -359,28 +302,26 @@ export function useSRS(playerName: string) {
         : c
     );
 
-    // stats globales
     const newStats: SessionStats = {
       ...stats,
       reviewedToday: stats.reviewedToday + 1,
       correctToday: stats.correctToday + (correct ? 1 : 0),
     };
 
-    // déblocage du niveau suivant si 80% maîtrisé
     let newConfig: ConfigState = { ...config };
     if (
       config.unlockedLevel < LEVEL_THRESHOLDS.length - 1 &&
       shouldUnlockNextLevel(config.unlockedLevel, newCards)
     ) {
-      newConfig = {
-        ...newConfig,
-        unlockedLevel: config.unlockedLevel + 1,
-      };
-      // -> pousse une sauvegarde cloud immédiate au prochain cycle
+      newConfig = { ...newConfig, unlockedLevel: config.unlockedLevel + 1 };
       requestImmediateSaveRef.current = true;
+
+      // 🎉 petit feedback de progression
+      setFeedbackMsg('🎉 Nouveau niveau débloqué !');
+      setFeedbackColor('text-blue-600');
+      setFeedbackCorrectAnswer(null);
     }
 
-    // feedback visuel
     if (correct) {
       setFeedbackMsg('👏 Bravo !');
       setFeedbackColor('text-green-600');
@@ -391,13 +332,11 @@ export function useSRS(playerName: string) {
       setFeedbackCorrectAnswer(current.answer);
     }
 
-    // applique les changements
     setCards(newCards);
     setStats(newStats);
     setConfig(newConfig);
     setCurrent(null);
 
-    // on efface le feedback au bout de X ms (selon succès/erreur)
     setTimeout(
       () => {
         setFeedbackMsg(null);
@@ -408,56 +347,41 @@ export function useSRS(playerName: string) {
     );
   }
 
-  // % du temps quotidien fait aujourd'hui
+  // % temps quotidien
   const progressPctDay = useMemo(() => {
-    const done = config.minutesPerDay * 60 - secondsRemaining;
+    const done = stats.sessionSecondsToday;
     const total = Math.max(1, config.minutesPerDay * 60);
-    const ratio = done / total;
-    return clamp(ratio, 0, 1) * 100;
-  }, [config.minutesPerDay, secondsRemaining]);
+    return clamp(done / total, 0, 1) * 100;
+  }, [config.minutesPerDay, stats.sessionSecondsToday]);
 
-  // % de maîtrise du niveau courant
-  const masteryPct = useMemo(() => {
-    return masteryRatio(cards, config.unlockedLevel) * 100;
-  }, [cards, config.unlockedLevel]);
+  // % maîtrise du niveau
+  const masteryPct = useMemo(
+    () => masteryRatio(cards, config.unlockedLevel) * 100,
+    [cards, config.unlockedLevel]
+  );
 
   const levelLabel = levelLabelFromUnlockedLevel(config.unlockedLevel);
-
-  const timeDoneStr = formatMMSS(config.minutesPerDay * 60 - secondsRemaining);
+  const timeDoneStr = formatMMSS(stats.sessionSecondsToday);
   const timeTotalStr = formatMMSS(config.minutesPerDay * 60);
 
-  const isLoadingCard = !current && !feedbackMsg;
+  // ✅ fix: ne pas bloquer indéfiniment
+  const isLoadingCard = !feedbackMsg && !current && cards.length > 0;
 
   return {
-    // infos niveau / progression
     levelLabel,
     masteryPct,
-
-    // carte courante
     currentCard: current,
-
-    // saisie réponse
     userAnswer,
     setUserAnswer,
-
-    // submit actuel
     onSubmit,
-
-    // feedback affiché
     feedbackMsg,
     feedbackColor,
     feedbackCorrectAnswer,
-
-    // temps quotidien
     timeDoneStr,
     timeTotalStr,
     progressPctDay,
-
-    // stats du jour
     statsReviewed: stats.reviewedToday,
     statsCorrect: stats.correctToday,
-
-    // état visuel
     isLoadingCard,
   };
 }
